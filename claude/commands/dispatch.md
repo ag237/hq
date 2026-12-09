@@ -11,6 +11,7 @@ Dispatch a worker for $ARGUMENTS.
    - **worktree** (the work is a change to one repo that will become a PR): `spawn-worker <repo> <ISSUE> "<brief>"`.
    - **remote** (the profile defines a remote (a `remotes/<name>.env` file in the `{{PROFILE}}` profile), e.g. an external agent on another host, and the issue is labelled for it): no tmux window and no worktree, the remote runs it by itself. Steps below.
    - add `--read-only` for investigation-only work.
+   - the worker's branch is set by `spawn-worker` (the profile's `HQ_BRANCH_TEMPLATE`). If the tracker gives a branch name for the issue and the profile's convention is to use it, pass `--branch <name>`. Don't put branch-naming instructions in the brief.
 4. Skim `{{MEMORY_DIR}}/MEMORY.md` and name the relevant memory files in the brief. The brief must be self-contained: goal, constraints, how to verify, what needs my sign-off.
    For **remote** mode, in this order:
    1. `{{HQ_BIN}}/spawn-worker --remote <name> <ISSUE> "<brief>"` adds the board row (it fails if the remote is not configured or the issue is already on the board).
