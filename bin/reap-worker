@@ -1,31 +1,87 @@
 #!/usr/bin/env bash
-# reap-worker <ISSUE-ID> [--force]
+# reap-worker <ISSUE-ID> [--force] [--delete-remote]
 # Finish a worker for good (PR merged / work complete): remove worktree+branch, close window, mark `done`.
 # The row and session UUID are KEPT, so `hq revive <ISSUE>` can still bring the conversation back.
+# The branch removed is the one recorded on the board (7th column; older rows: the lowercased issue id).
+# The remote branch is deleted only if git can prove it merged (its tip is an ancestor of origin/HEAD, or main/master) or with --delete-remote
+# (a squash/rebase merge cannot be proven). Other local/remote branches that mention the issue id are listed, never deleted.
+# Safe to re-run on a `done` row, e.g. with --delete-remote once the PR is merged.
 set -euo pipefail
-[ $# -ge 1 ] || { echo "usage: reap-worker <ISSUE-ID> [--force]" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: reap-worker <ISSUE-ID> [--force] [--delete-remote]" >&2; exit 2; }
 _s="${BASH_SOURCE[0]}"; while [ -L "$_s" ]; do _d="$(cd "$(dirname "$_s")" && pwd)"; _s="$(readlink "$_s")"; case "$_s" in /*) ;; *) _s="$_d/$_s";; esac; done
 HQ_DIR="$(cd "$(dirname "$_s")/.." && pwd)"; . "$HQ_DIR/bin/lib.sh"; need_profile
-issue=$1 force=${2:-}; need_issue "$issue"
-branch="$(printf '%s' "$issue" | tr 'A-Z' 'a-z')"
+issue=$1; shift; force=0 delremote=0
+for a in "$@"; do case "$a" in
+  --force) force=1;; --delete-remote) delremote=1;;
+  *) echo "usage: reap-worker <ISSUE-ID> [--force] [--delete-remote]" >&2; exit 2;; esac; done
+need_issue "$issue"
 row="$(board_row "$issue")"; [ -n "$row" ] || { echo "$issue not on board" >&2; exit 1; }
 IFS=$'\t' read -r _ repo wt _ _ _ <<< "$row"
+branch="$(board_branch "$issue")"
 
 if is_remote "$repo"; then
   board_set "$issue" "done"
   echo "reaped $issue (remote:${repo#@}; board row only, nothing on the remote was touched)"; exit 0
 fi
-if [ "$repo" != "-" ] && [ -d "$wt" ]; then
-  repo_dir="$HOME_DIR/$repo"
-  if [ "$force" != --force ]; then
-    if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then echo "worktree has uncommitted changes; use --force" >&2; exit 1; fi
-    git -C "$repo_dir" worktree remove "$wt"
-    git -C "$repo_dir" branch -d "$branch" || { echo "branch $branch not merged locally; re-run with --force if the PR was squash-merged" >&2; exit 1; }
-  else
-    git -C "$repo_dir" worktree remove --force "$wt"
-    git -C "$repo_dir" branch -D "$branch" || true
+
+# Remote branch + look-alike branches. Never fatal: a flaky network must not stop a reap.
+remote_cleanup() { # <repo_dir> <actual-worktree-branch-or-empty> <fetched: 1 if the fetch at the top worked>
+  local rd=$1 actual=$2 fetched=$3 merged base line id_re extra="" gargs
+  if git -C "$rd" remote get-url origin >/dev/null 2>&1; then
+    if [ "$fetched" = 1 ]; then
+      if git -C "$rd" show-ref -q --verify "refs/remotes/origin/$branch"; then
+        merged=0
+        for base in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do   # origin/HEAD is not set in every clone
+          git -C "$rd" show-ref -q --verify "$base" || continue
+          git -C "$rd" merge-base --is-ancestor "refs/remotes/origin/$branch" "$base" 2>/dev/null && merged=1
+          break
+        done
+        if [ "$merged" = 1 ] || [ "$delremote" = 1 ]; then
+          if tmo 30 git -C "$rd" push -q origin --delete "$branch" 2>/dev/null; then
+            echo "deleted remote branch origin/$branch ($([ "$merged" = 1 ] && echo "merged into origin/HEAD" || echo "--delete-remote"))"
+          else echo "warning: could not delete origin/$branch; delete it yourself: git -C $rd push origin --delete $branch" >&2; fi
+        else
+          echo "origin/$branch is still on the remote and git cannot show it merged (a squash or rebase merge looks unmerged)." >&2
+          echo "  After the PR is merged: reap-worker $issue --delete-remote   (or: git -C $rd push origin --delete $branch)" >&2
+        fi
+      fi
+    else echo "warning: could not reach origin to check for a remote branch; check origin/$branch yourself" >&2; fi
   fi
-  "$HQ_DIR/bin/trust-path" --remove "$wt" || true
+  if [ -n "$actual" ] && [ "$actual" != "$branch" ] && git -C "$rd" show-ref -q --verify "refs/heads/$actual"; then
+    echo "warning: the worktree was on branch '$actual', not the recorded '$branch'. Left in place; delete if unneeded: git -C $rd branch -D $actual" >&2
+    extra="$actual"
+  fi
+  # other branches (local and origin/*) that name this issue: boundary-matched so ABC-1 does not hit abc-12-x, case-insensitive
+  id_re="$(printf '%s' "$issue" | sed 's/[.]/\\./g')"
+  gargs=(-e "$branch" -e "origin/$branch"); [ -z "$extra" ] || gargs+=(-e "$extra")
+  { git -C "$rd" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null \
+      | grep -iE "(^|[^A-Za-z0-9])${id_re}([^A-Za-z0-9]|$)" | grep -vxF "${gargs[@]}" || true; } | while IFS= read -r line; do
+    case "$line" in origin/*) echo "warning: other remote branch '$line' mentions $issue; delete if unneeded: git -C $rd push origin --delete ${line#origin/}" >&2;;
+      *) echo "warning: other local branch '$line' mentions $issue; delete if unneeded: git -C $rd branch -D $line" >&2;; esac
+  done
+}
+
+if [ "$repo" != "-" ]; then
+  repo_dir="$HOME_DIR/$repo" actual="" fetched=0
+  if [ -d "$wt" ]; then
+    actual="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null || true)"   # read before the worktree is removed
+    if [ "$force" = 0 ]; then
+      if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then echo "worktree has uncommitted changes; use --force" >&2; exit 1; fi
+      git -C "$repo_dir" worktree remove "$wt"
+    else git -C "$repo_dir" worktree remove --force "$wt"; fi
+    "$HQ_DIR/bin/trust-path" --remove "$wt" || true
+  fi
+  if git -C "$repo_dir" rev-parse --git-dir >/dev/null 2>&1; then
+    # Fetch first: `git branch -d` compares with the branch's upstream (origin/<base>), which is stale until the merge has been fetched.
+    fetched=0
+    if git -C "$repo_dir" remote get-url origin >/dev/null 2>&1 && tmo 30 git -C "$repo_dir" fetch -q --prune origin 2>/dev/null; then fetched=1; fi
+    if git -C "$repo_dir" show-ref -q --verify "refs/heads/$branch"; then
+      if [ "$force" = 0 ]; then
+        git -C "$repo_dir" branch -d "$branch" || { echo "branch $branch not merged locally; re-run with --force if the PR was squash-merged" >&2; exit 1; }
+      else git -C "$repo_dir" branch -D "$branch" || true; fi
+    fi
+    remote_cleanup "$repo_dir" "$actual" "$fetched"
+  fi
 fi
 tm kill-window -t "$SESSION:$issue" 2>/dev/null || true
 board_set "$issue" "done"

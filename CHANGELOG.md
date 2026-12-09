@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Worker instructions in layers: base `worker-brief.md`, profile `worker-extra.md`, and now per-repo `profiles/<name>/repos/<repo>.md` for worktree workers. Documented in the README (order, later layers win).
+- `HQ_BRANCH_TEMPLATE` (profile) and `spawn-worker --branch NAME`; the branch is recorded as an optional 7th `board.tsv` column (older rows keep working and fall back to the lowercased issue id). `hq revive` recreates a missing worktree on the recorded branch.
+- `reap-worker` deletes the remote branch when git can prove it merged, or with `--delete-remote`, warns about other local/remote branches that mention the issue id, and can be re-run on a `done` row.
+- Built-in pure-bash timeout when neither `timeout` nor `gtimeout` exists (stock macOS), used by the push check and `bin/sync`; the push check also sets an ssh `ConnectTimeout`.
 - Remote workers: `spawn-worker --remote NAME`, `bin/remote-task` (HMAC-signed POST, nonce, re-signed retries), `bin/remote-status` (ssh status query), `@NAME` board rows handled by `hq up/status/park/revive` and `reap-worker`, profile files `remotes/NAME.env`, and remote-aware `/dispatch`, `/checkin`, `/review`, `/park`, `/revive`.
 - `hq autostart show [launchd|systemd]` prints the autostart unit without installing it.
 - `hq init --issue-example`, `--prompt`; `hq init` asks for the user name and example issue id when run in a terminal.
@@ -16,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 - `/checkin` sends one push when a worker has waited on you for over 60 minutes (plan approval, permission prompt, question), deduplicated via the day's log; none for workers idle after a reported DONE.
 
 ### Changed
+- `hq init` cleans an unusable default user name (an apostrophe in `git config user.name` or `$USER`, as in O'Brien) instead of exiting 2; an explicit `--user-name` is still validated. An invalid name typed at the prompt is asked again.
 - The macOS launchd agent logs to `~/Library/Logs/hq/autostart.log` and uses a fixed `PATH` (extend it in `~/.config/hq/env`)
   instead of the `PATH` at the time `hq autostart on` ran. `autostart on` warns about tools it would not find.
 - The profile template allows the Linear tools under both `mcp__linear-server__*` and `mcp__claude_ai_Linear__*`, and its Backup

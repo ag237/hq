@@ -67,12 +67,32 @@ To restart the PM after changing its instructions: detach (`ctrl+b d`, or your t
 
 ## Workers
 - `spawn-worker --ops ISSUE "<brief>"`: runs in the working dir, no worktree. For sysadmin, IaC and diagnosis.
-- `spawn-worker <repo> ISSUE "<brief>"`: own worktree at `hq/worktrees/<repo>/<ISSUE>` on a branch named after the issue, ends in a PR.
+- `spawn-worker <repo> ISSUE "<brief>"`: own worktree at `hq/worktrees/<repo>/<ISSUE>` on a branch named after the issue (or per `HQ_BRANCH_TEMPLATE` / `--branch`, see "Worker instructions"), ends in a PR.
 - `spawn-worker --remote NAME ISSUE "<brief>"`: a **remote worker**, an external agent on another machine. Board row only (repo column `@NAME`), no tmux window. See "Remote workers" below.
 - `--read-only` on either: investigation only. `--plan`: start in plan mode on the `opusplan` model (opus plans, sonnet executes); first start only, so a resumed worker doesn't re-enter plan mode.
 - **Models:** `HQ_PM_MODEL` / `HQ_WORKER_MODEL` in `profile.env` (aliases like `opus`/`sonnet` or full IDs; empty = Claude Code's default). `spawn-worker --model <m>` pins one worker and is remembered across restarts. Restart the PM to pick up a change.
 - **Board states:** `active` (resumed on rebuild), `parked` (window closed, session kept), `done` (worktree removed, session kept, still revivable).
+- `reap-worker ISSUE [--force] [--delete-remote]` finishes a worker: removes the worktree and its branch, closes the window, marks the row `done`. See "Worker instructions" for what it does with remote branches.
 - Background subagents are used only for quick read-only lookups; they die with the PM.
+
+## Worker instructions and branch names
+**Layers.** `spawn-worker` writes the worker's brief (`{{STATE}}/briefs/<ISSUE>.md`, which the worker is told to read) by stacking these layers, in this order. Layers 1 to 3 are rendered with the same `{{VAR}}` placeholders (`{{TEAM}}`, `{{USER_NAME}}`, `{{HOME_DIR}}`, `{{MEMORY_DIR}}`, `{{STATE}}`, `{{HQ_DIR}}`, `{{HQ_BIN}}`, `{{ISSUE_EXAMPLE}}`, `{{PROFILE}}`):
+
+1. `worker-brief.md` in this repo: the built-in base rules (scope, never merge, secrets, checkpoints, done format, no attribution lines).
+2. `profiles/<name>/worker-extra.md`: your environment's rules (cluster access, secrets conventions, PR flow, branch conventions). Optional.
+3. `profiles/<name>/repos/<repo>.md`: rules for one repo, added only for a worktree worker on that repo (never for `--ops` workers). Optional. Use it for that repo's validation steps, branch or commit conventions and blast radius.
+4. The assignment: the mode block (ops or worktree, plus `--plan`) and the PM's brief for this issue.
+5. `--read-only`, when given, is stated last and overrides everything above it.
+
+**Which layer wins:** the later one. Each layer may add to, or in plain words override, an earlier one ("this repo squash-merges", "branch names look like ..."). The repo layer is introduced with a line saying it wins over the general rules. A profile cannot remove the base rules, but it can say they do not apply; there is deliberately no second copy of the base to edit. A profile with none of the optional files gets exactly the brief it always did.
+
+**Branch names.** A worktree worker's branch is, in order of precedence: `spawn-worker --branch NAME`, then `HQ_BRANCH_TEMPLATE` in the profile's `profile.env`, then the lowercased issue id. The template may use `{{ISSUE}}` (as given) and `{{issue_lower}}`, for example `HQ_BRANCH_TEMPLATE='jdoe/{{issue_lower}}'`. Use `--branch` when the tracker supplies a name per issue (Linear shows one on each issue). The result must be a valid git branch name (letters, digits, `. _ - /`). The branch is stated in the worker's brief and **recorded as an optional 7th column of `board.tsv`**; rows without it (older rows, `--ops`, adopted and remote rows) use the lowercased issue id. Do not ask a worker to create a differently named branch: it ends up with two, and one is left behind.
+
+**What `reap-worker` cleans up.** It removes the worktree and the recorded branch. If the repo has an `origin`, it also fetches and:
+- deletes `origin/<branch>` when git can prove it merged (its tip is an ancestor of `origin/HEAD`, or of `origin/main` / `origin/master`), or when you pass `--delete-remote`;
+- otherwise leaves it and prints the command (a squash or rebase merge cannot be proven, so check that the PR is merged and re-run `reap-worker ISSUE --delete-remote`: it is safe to re-run on a `done` row);
+- warns, and never deletes, about other local or `origin/*` branches whose name mentions the issue id (matched on word boundaries, so `ABC-1` does not match `abc-12`), and about a worktree that was on a different branch than the one recorded.
+A fetch or push failure only warns. A repo without an `origin` gets none of the remote steps.
 
 ## Remote workers
 A remote worker is an agent that runs somewhere else and takes work from the tracker. hq hands it an issue, supervises it and reviews its PR the same way as a local worker, but it has no tmux window or worktree.
@@ -84,7 +104,7 @@ A remote worker is an agent that runs somewhere else and takes work from the tra
 ## Profiles, and the two repos
 A **profile** is what differs between environments: the tracker and team key, your repo map, which systems are risky,
 the PR flow, extra worker rules, and the extra permissions the PM gets (such as tracker MCP tools). It lives in
-`profiles/<name>/` (`profile.env`, `pm-profile.md`, `worker-extra.md`, `settings.json`); start from `profiles/_template`.
+`profiles/<name>/` (`profile.env`, `pm-profile.md`, `worker-extra.md`, `settings.json`, and optionally `repos/<repo>.md` and `remotes/`); start from `profiles/_template`.
 
 - **This repo is the app**: scripts, generic agent and command templates, and the profile template. It contains nothing about you, your employer or your tracker.
 - **Your state repo is private and separate** (`--state-repo DIR`, a sibling directory, not a submodule): `profiles/<name>/` and `state/<hostname>/` (board, briefs, logs, session ids, per-worker model pins). `bin/sync` commits and pushes only that repo, to the origin you gave with `--remote`.
@@ -111,6 +131,7 @@ passphrase prompt (loaded in `ssh-agent`).
 ## macOS (zsh)
 Your login shell doesn't matter: every script starts with `#!/usr/bin/env bash`, so zsh just launches them.
 - `brew install tmux git python3` (macOS already has `uuidgen`). `hq doctor` shows what's missing.
+- Network timeouts (the push check in `hq doctor`/`hq init`, `bin/sync`) use `timeout` or `gtimeout` if present and a built-in bash fallback otherwise, so `brew install coreutils` is optional.
 - The scripts avoid bash 4 features and GNU-only tools; CI runs the full test suite on macOS with its stock bash 3.2.
 - Add `~/.local/bin` to your PATH for plain `hq`: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh`.
 - Clone into a dedicated directory such as `~/work/hq`, not into `~`.

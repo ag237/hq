@@ -13,7 +13,7 @@ SESSION=hq
 # State: board, briefs, logs, PM session id. Default state/<hostname>/ in the repo; set HQ_STATE_DIR to keep it elsewhere.
 HQ_HOST="${HQ_HOST:-$(hostname -s)}"
 STATE="${HQ_STATE_DIR:-$HQ_DIR/state/$HQ_HOST}"
-BOARD="$STATE/board.tsv"           # issue<TAB>repo<TAB>cwd<TAB>uuid<TAB>status<TAB>updated   (repo "-" = ops worker, "@name" = remote worker)
+BOARD="$STATE/board.tsv"           # issue<TAB>repo<TAB>cwd<TAB>uuid<TAB>status<TAB>updated[<TAB>branch]   (repo "-" = ops worker, "@name" = remote worker)
 BRIEFS="$STATE/briefs"; LOGS="$STATE/logs"; PM_FILE="$STATE/pm.session"
 
 # Profile = what differs per environment (tracker team, repo map, extra rules).
@@ -26,6 +26,7 @@ elif [ -n "$PROFILE" ] && [ -d "$HQ_CONF/profiles/$PROFILE" ]; then PROFILE_DIR=
 else PROFILE_DIR="$HQ_DIR/profiles/$PROFILE"; fi
 USER_NAME="the user"
 TEAM=TEAM ISSUE_EXAMPLE=ISSUE-1 HQ_PM_MODEL="" HQ_WORKER_MODEL=""
+HQ_BRANCH_TEMPLATE='{{issue_lower}}'   # branch name of a worktree worker; profile.env may override ({{ISSUE}}, {{issue_lower}})
 MODELS="$STATE/models"             # per-worker model overrides: one file per issue
 MEMORY_DIR="$PROJ_DIR/$(printf '%s' "$HOME_DIR" | sed 's/[^a-zA-Z0-9]/-/g')/memory"
 _tilde='~'                         # via a variable: quoting of a literal ~ in ${..//} differs between bash 3.2 and 4+
@@ -63,8 +64,18 @@ valid_issue() { case "$1" in ""|-*|*[!A-Za-z0-9._-]*|.*) return 1;; esac; [ "${#
 valid_repo() { [ "$1" = "-" ] && return 0; case "$1" in ""|-*|.*|*[!A-Za-z0-9._-]*) return 1;; esac; [ "${#1}" -le 100 ]; }
 # A display name that ends up in profile.env (sourced by bash), sed replacements and prompt text: reject shell/sed metacharacters and control chars.
 valid_name() { case "$1" in ""|*[\'\"\\\$\`\|\&\;\<\>\(\)\{\}\*\?\#\~\!]*|*[[:cntrl:]]*) return 1;; esac; [ "${#1}" -le 40 ]; }
+# Make a free-form string (a git user.name, $USER) acceptable to valid_name: drop what it rejects, trim, cut to 40.
+sanitize_name() { printf '%s' "$1" | LC_ALL=C tr -d '[:cntrl:]' | LC_ALL=C tr -d '\47\42\134$`|&;<>(){}*?#~!' | sed -e 's/^ *//' -e 's/ *$//' | cut -c1-40; }
 need_issue() { valid_issue "$1" || { echo "hq: invalid issue id '$1' (letters, digits, . _ - only; max 64)" >&2; exit 2; }; }
 need_repo() { valid_repo "$1" || { echo "hq: invalid repo name '$1' (letters, digits, . _ - only, not starting with . or -)" >&2; exit 2; }; }
+# Branch names end up in git commands and the brief: a conservative character set, then git's own rules.
+valid_branch() { case "$1" in ""|-*|.*|/*|*/|*..*|*//*|*/.*|*.lock|*[!A-Za-z0-9._/-]*) return 1;; esac; [ "${#1}" -le 100 ] && git check-ref-format "refs/heads/$1" >/dev/null 2>&1; }
+need_branch() { valid_branch "$1" || { echo "hq: invalid branch name '$1' (letters, digits, . _ - / only; a valid git ref; max 100)" >&2; exit 2; }; }
+# The branch a worktree worker for <issue> gets: HQ_BRANCH_TEMPLATE with {{ISSUE}} and {{issue_lower}} filled in.
+branch_for() { # <issue>
+  local lower; lower="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  printf '%s' "$HQ_BRANCH_TEMPLATE" | sed -e "s|{{ISSUE}}|$(sedq "$1")|g" -e "s|{{issue_lower}}|$(sedq "$lower")|g"
+}
 # Remote workers: a board row whose repo column is "@<name>" is run by an external agent, not in tmux. <name> selects
 # $PROFILE_DIR/remotes/<name>.env (private, per environment). Names are lowercase letters, digits and dashes.
 is_remote() { case "$1" in @*) return 0;; esac; return 1; }
@@ -96,11 +107,30 @@ q() { printf '%q' "$1"; }          # shell-quote a value that is embedded in a t
 # ---- portability helpers (no GNU-only tools) ----
 now() { date +%Y-%m-%dT%H:%M:%S%z; }
 new_uuid() { { uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())'; } | tr 'A-Z' 'a-z'; }
-tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, or no timeout)
+# Pure-bash timeout for hosts with neither GNU `timeout` nor Homebrew `gtimeout` (stock macOS). The command runs in its own
+# process group so a timeout also kills its children (git -> ssh), which would otherwise keep a caller's $( ) capture open.
+# Returns 124 on timeout (like GNU), else the command's own exit status. No job-control "Terminated" text reaches the output.
+_tmo_bash() { # <seconds> cmd...
+  local s=$1 pid wpid flag rc=0; shift
+  flag="$(mktemp "${TMPDIR:-/tmp}/hq-tmo.XXXXXX")" || { "$@"; return; }
+  set -m
+  "$@" &
+  pid=$!
+  ( sleep "$s"; echo 1 > "$flag"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) >/dev/null 2>&1 &
+  wpid=$!
+  set +m
+  wait "$pid" 2>/dev/null || rc=$?
+  [ ! -s "$flag" ] || rc=124
+  kill -TERM -- "-$wpid" 2>/dev/null || kill "$wpid" 2>/dev/null || true   # stop the watcher (and its sleep) if it is still waiting
+  wait "$wpid" 2>/dev/null || true
+  rm -f "$flag"
+  return "$rc"
+}
+tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, else the pure-bash fallback)
   local s=$1; shift
   if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$s" "$@"
-  else "$@"; fi
+  else _tmo_bash "$s" "$@"; fi
 }
 
 # Can git reach and authenticate to the state repo's origin with nobody at the keyboard (no password, no ssh passphrase)?
@@ -109,7 +139,7 @@ tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, or no timeout)
 sync_check() { # <repo>
   local repo=$1 out rc=0
   git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "sync check: $repo has no origin remote" >&2; return 1; }
-  out="$( ( export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes"
+  out="$( ( export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=15"
             export GIT_AUTHOR_NAME=hq GIT_AUTHOR_EMAIL=hq@localhost GIT_COMMITTER_NAME=hq GIT_COMMITTER_EMAIL=hq@localhost
             cd "$repo" || exit 1
             tmo 30 git ls-remote --heads origin >/dev/null || exit 1
@@ -131,6 +161,13 @@ tm() { tmux ${HQ_SOCKET:+-L "$HQ_SOCKET"} "$@"; }
 has_window() { tm list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$1"; }
 
 board_row() { [ -s "$BOARD" ] && awk -F'\t' -v i="$1" '$1==i' "$BOARD" || true; }
+# The branch recorded for a worktree row (7th column). Rows written before it existed (and adopt/ops rows) have none:
+# fall back to the lowercased issue id, which is what spawn-worker always used.
+board_branch() { # <issue>
+  local b; b="$(awk -F'\t' -v i="$1" '$1==i{print $7}' "$BOARD" 2>/dev/null | head -1)"
+  [ -n "$b" ] || b="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  printf '%s' "$b"
+}
 board_set() { # <issue> <status>
   awk -F'\t' -v OFS='\t' -v i="$1" -v s="$2" -v d="$(now)" '$1==i{$5=s;$6=d}1' "$BOARD" > "$BOARD.tmp" && mv "$BOARD.tmp" "$BOARD"
 }

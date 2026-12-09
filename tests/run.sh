@@ -27,6 +27,12 @@ check "init --prompt asks for both and uses the answers" bash -c 'printf "Pat\nP
 check "init --prompt: empty answers take the defaults" bash -c 'printf "\n\n" | "$1" init --name p2 --team PRJ --prompt --state-repo "$2" >/dev/null 2>&1 && [ "$("$3" p2)" = "Test|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV"
 check "init --prompt only asks for what the flags left out" bash -c 'printf "PRJ-9\n" | "$1" init --name p3 --team PRJ --user-name Sam --prompt --state-repo "$2" >/dev/null 2>&1 && [ "$("$3" p3)" = "Sam|PRJ|PRJ-9" ]' _ "$HQ" "$STATE_REPO" "$PV"
 check "without a terminal init never waits for input" bash -c '"$1" init --name p4 --team PRJ --state-repo "$2" </dev/null >/dev/null 2>&1 && [ "$("$3" p4)" = "Test|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV"
+printf '[user]\n\tname = O'"'"'Brien Pat\n' > "$SB/gitcfg-apos"; : > "$SB/gitcfg-empty"
+check "a default name with an apostrophe (git user.name) is cleaned, so init does not exit 2" bash -c 'cd "$4" && GIT_CONFIG_GLOBAL="$5" "$1" init --name a1 --team PRJ --state-repo "$2" </dev/null >/dev/null 2>&1 && [ "$("$3" a1)" = "OBrien|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV" "$SB" "$SB/gitcfg-apos"
+check "no git name: \$USER is the default, cleaned too" bash -c 'cd "$4" && GIT_CONFIG_GLOBAL="$5" USER="o'"'"'neil;x" "$1" init --name a2 --team PRJ --state-repo "$2" </dev/null >/dev/null 2>&1 && [ "$("$3" a2)" = "oneilx|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV" "$SB" "$SB/gitcfg-empty"
+check "nothing usable at all: falls back to a generic name" bash -c 'cd "$4" && GIT_CONFIG_GLOBAL="$5" USER="'"'"'" "$1" init --name a3 --team PRJ --state-repo "$2" </dev/null >/dev/null 2>&1 && [ "$("$3" a3)" = "the user|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV" "$SB" "$SB/gitcfg-empty"
+check "interactive: accepting the cleaned default works" bash -c 'cd "$4" && printf "\n\n" | GIT_CONFIG_GLOBAL="$5" "$1" init --name a4 --team PRJ --prompt --state-repo "$2" >/dev/null 2>&1 && [ "$("$3" a4)" = "OBrien|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV" "$SB" "$SB/gitcfg-apos"
+check "interactive: an invalid typed name is asked again" bash -c 'cd "$4" && printf "a\047b\nPat\n\n" | "$1" init --name a5 --team PRJ --prompt --state-repo "$2" >/dev/null 2>&1 && [ "$("$3" a5)" = "Pat|PRJ|PRJ-123" ]' _ "$HQ" "$STATE_REPO" "$PV" "$SB"
 check "push check ran and created nothing on the remote" bash -c '"$1" doctor | grep -q "can reach and push" && [ -z "$(git --git-dir="$2" for-each-ref)" ]' _ "$HQ" "$SB/remote.git"
 git -C "$STATE_REPO" remote set-url origin "$SB/no-such-remote.git"
 refuse "doctor fails when origin is unreachable" "$HQ" doctor
@@ -97,6 +103,61 @@ check "trusted repo: worktree auto-trusted" contains "$CLAUDE_JSON" "WT-2"
 check "reap removes worktree" "$SB/work/hq/bin/reap-worker" WT-2
 check "reap removed trust entry" bash -c '! grep -q WT-2 "$1"' _ "$CLAUDE_JSON"
 check "reap keeps the row as done" grep -q 'WT-2.*done' "$STATE_REPO/state/$HOST/board.tsv"
+
+echo "worker layers, branch naming, reap cleanup"
+BRD="$STATE_REPO/state/$HOST/board.tsv"; R="$SB/work/hq/bin/reap-worker"; D2="$SB/work/demo2"; ORIG="$SB/demo2.git"; PROF="$STATE_REPO/profiles/t"
+git init -q --bare "$ORIG"; git clone -q "$ORIG" "$D2" 2>/dev/null; (cd "$D2" && git commit -q --allow-empty -m init && git push -q origin HEAD:main && git remote set-head origin main)
+remote_has() { git --git-dir="$ORIG" show-ref -q --verify "refs/heads/$1"; }
+local_has() { git -C "$D2" show-ref -q --verify "refs/heads/$1"; }
+col7() { awk -F'\t' -v i="$1" '$1==i{print $7}' "$BRD"; }
+brief_head() { sed '/^# Assignment$/,$d' "$STATE_REPO/state/$HOST/briefs/$1.md"; }
+check "no custom files: spawn gives the issue-id branch" bash -c '"$1" demo2 BR-1 "x" >/dev/null && git -C "$2" show-ref -q --verify refs/heads/br-1' _ "$S" "$D2"
+check "no custom files: board column 7 is br-1" test "$(col7 BR-1)" = br-1
+check "no custom files: the brief has no repo section" bash -c '! grep -q "Repo rules" "$1"' _ "$STATE_REPO/state/$HOST/briefs/BR-1.md"
+check "no custom files: brief head = base + worker-extra, exactly as before" bash -c 'HQ_DIR="$1"; . "$1/bin/lib.sh"; need_profile; { render < "$1/worker-brief.md"; printf "\n"; [ -f "$PROFILE_DIR/worker-extra.md" ] && render < "$PROFILE_DIR/worker-extra.md"; printf "\n"; } > "$2.exp"; sed "/^---\$/,\$d" "$3" > "$2.got"; cmp -s "$2.exp" "$2.got"' _ "$SB/work/hq" "$SB/brief-cmp" "$STATE_REPO/state/$HOST/briefs/BR-1.md"
+mkdir -p "$PROF/repos"; printf 'Team key here is {{TEAM}}.\n' > "$PROF/repos/demo2.md"
+check "repo layer: spawn picks up profiles/<p>/repos/<repo>.md" "$S" demo2 BR-2 "x"
+check "repo layer: rendered, under a header, saying it wins" bash -c 'f="$1"; grep -q "## Repo rules: demo2" "$f" && grep -q "Team key here is TST" "$f" && grep -q "win over" "$f"' _ "$STATE_REPO/state/$HOST/briefs/BR-2.md"
+check "repo layer: comes after worker-extra and before the assignment" bash -c 'f="$1"; a=$(grep -n "Repo rules: demo2" "$f" | cut -d: -f1); b=$(grep -n "^# Assignment" "$f" | cut -d: -f1); [ "$a" -lt "$b" ]' _ "$STATE_REPO/state/$HOST/briefs/BR-2.md"
+check "repo layer: another repo does not get it" bash -c '"$1" demo BR-3 x >/dev/null && ! grep -q "Repo rules" "$2"' _ "$S" "$STATE_REPO/state/$HOST/briefs/BR-3.md"
+check "repo layer: ops workers do not get it" bash -c '"$1" --ops BR-3o x >/dev/null && ! grep -q "Repo rules" "$2"' _ "$S" "$STATE_REPO/state/$HOST/briefs/BR-3o.md"
+cp "$PROF/profile.env" "$SB/profile.env.bak"
+printf "HQ_BRANCH_TEMPLATE='jdoe/{{issue_lower}}-x'\n" >> "$PROF/profile.env"
+check "template: HQ_BRANCH_TEMPLATE names the branch" bash -c '"$1" demo2 BR-4 x >/dev/null && git -C "$2" show-ref -q --verify refs/heads/jdoe/br-4-x' _ "$S" "$D2"
+check "template: the brief and the board carry the same name" bash -c 'grep -q "branch jdoe/br-4-x" "$1" && [ "$(awk -F"\t" "\$1==\"BR-4\"{print \$7}" "$2")" = jdoe/br-4-x ]' _ "$STATE_REPO/state/$HOST/briefs/BR-4.md" "$BRD"
+check "--branch overrides the template" bash -c '"$1" --branch jdoe/custom demo2 BR-5 x >/dev/null && git -C "$2" show-ref -q --verify refs/heads/jdoe/custom' _ "$S" "$D2"
+check "  ...and is what the board records" test "$(col7 BR-5)" = jdoe/custom
+refuse "--branch with .. is refused" "$S" --branch 'bad..name' demo2 BR-9 x
+refuse "--branch with a leading dash is refused" "$S" --branch '-x' demo2 BR-9 x
+refuse "--branch with shell characters is refused" "$S" --branch 'a;b' demo2 BR-9 x
+refuse "--branch cannot be used with --remote" "$S" --branch a --remote r BR-9 x
+refuse "a template that renders an invalid name is refused" env -i HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" PATH="$PATH" HQ_SOCKET="$SOCK" bash -c 'echo "HQ_BRANCH_TEMPLATE=\"bad name\"" >> "$1"; "$2" demo2 BR-9 x' _ "$PROF/profile.env" "$S"
+check "no row was written by the refused spawns" bash -c '! grep -q "^BR-9" "$1"' _ "$BRD"
+cp "$SB/profile.env.bak" "$PROF/profile.env"
+check "old 6-column row (no branch column): spawn a plain worker, then drop the column" bash -c '"$1" demo2 BR-6 x >/dev/null && awk -F"\t" -v OFS="\t" "\$1==\"BR-6\"{NF=6}1" "$2" > "$2.tmp" && mv "$2.tmp" "$2" && [ -z "$(awk -F"\t" "\$1==\"BR-6\"{print \$7}" "$2")" ]' _ "$S" "$BRD"
+check "hq status still reads 7- and 6-column rows" bash -c '"$1" status | grep -q BR-6 && "$1" status | grep -q "jdoe/custom"' _ "$HQ"
+# reap: merged, unmerged, extras, recorded branch, old rows
+check "BR-1 pushed (merged: same tip as main)" git -C "$SB/work/hq/worktrees/demo2/BR-1" push -q origin br-1
+check "reap deletes a provably merged remote branch" bash -c '"$1" BR-1 >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/br-1 && ! git --git-dir="$3" show-ref -q --verify refs/heads/br-1' _ "$R" "$D2" "$ORIG"
+W2="$SB/work/hq/worktrees/demo2/BR-2"
+(cd "$W2" && git commit -q --allow-empty -m wip && git push -q origin br-2)
+check "reap of an unmerged branch keeps the remote and says how to remove it" bash -c 'out="$("$1" BR-2 --force 2>&1)"; printf "%s" "$out" | grep -q -- "--delete-remote" && git --git-dir="$2" show-ref -q --verify refs/heads/br-2 && ! git -C "$3" show-ref -q --verify refs/heads/br-2' _ "$R" "$ORIG" "$D2"
+check "re-running reap on the done row with --delete-remote removes it" bash -c '"$1" BR-2 --delete-remote >/dev/null 2>&1 && ! git --git-dir="$2" show-ref -q --verify refs/heads/br-2' _ "$R" "$ORIG"
+git -C "$D2" branch jdoe/br-4-extra; git -C "$D2" branch br-12-other
+check "reap removes the recorded (templated) branch" bash -c '"$1" BR-4 --force >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/jdoe/br-4-x' _ "$R" "$D2"
+check "reap warns about look-alike branches (case-insensitive, any prefix) and leaves them" bash -c 'git -C "$2" branch -q jdoe/BR-4-Y; out="$("$1" BR-4 2>&1)"; printf "%s" "$out" | grep -q "jdoe/br-4-extra" && printf "%s" "$out" | grep -q "jdoe/BR-4-Y" && git -C "$2" show-ref -q --verify refs/heads/jdoe/br-4-extra && git -C "$2" show-ref -q --verify refs/heads/jdoe/BR-4-Y' _ "$R" "$D2"
+git -C "$D2" branch br-1-follow
+check "reap (re-run) warns about br-1-follow but not br-12-other (ABC-1 must not match abc-12)" bash -c 'out="$("$1" BR-1 2>&1)"; printf "%s" "$out" | grep -q br-1-follow && ! printf "%s" "$out" | grep -q br-12-other' _ "$R"
+check "reap removes the --branch name that was recorded, not the issue id" bash -c '"$1" BR-5 --force >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/jdoe/custom' _ "$R" "$D2"
+check "old 6-column row falls back to the lowercased issue id" bash -c '"$1" BR-6 --force >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/br-6' _ "$R" "$D2"
+check "BR-8 spawned for the unreachable-origin case" "$S" demo2 BR-8 x
+git -C "$D2" remote set-url origin "$SB/nope.git"
+check "reap with an unreachable origin still succeeds (row done), and says it could not reach origin" bash -c 'out="$("$1" BR-8 2>&1)"; rc=$?; [ "$rc" = 0 ] && printf "%s" "$out" | grep -q "could not reach origin" && grep -q "^BR-8.*done" "$2"' _ "$R" "$BRD"
+git -C "$D2" remote set-url origin "$ORIG"
+# the realistic merged-PR path: pushed without -u, merged on the remote with a merge commit, local origin/main is stale at reap time
+check "BR-7 spawned, a commit pushed" bash -c '"$1" demo2 BR-7 x >/dev/null && cd "$2/work/hq/worktrees/demo2/BR-7" && git commit -q --allow-empty -m work && git push -q origin br-7' _ "$S" "$SB"
+check "the PR is merged on the remote (--no-ff) by someone else" bash -c 'git clone -q "$1" "$2/demo2b" && cd "$2/demo2b" && git merge -q --no-ff -m "merge br-7" origin/br-7 && git push -q origin HEAD:main' _ "$ORIG" "$SB"
+check "plain reap (no --force) of a merged PR succeeds and removes the branch locally and on the remote" bash -c '"$1" BR-7 >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/br-7 && ! git --git-dir="$3" show-ref -q --verify refs/heads/br-7' _ "$R" "$D2" "$ORIG"
 
 echo "adopt"
 mkdir -p "$SB/work/moved-to"
@@ -264,5 +325,12 @@ echo "x" > "$STATE_REPO/state/$HOST/briefs/after-outage.md"
 check "sync exits 2 and names the cause when origin cannot be used" bash -c 'out="$("$1" 2>&1)"; rc=$?; [ "$rc" = 2 ] && printf "%s" "$out" | grep -q "cannot talk to origin"' _ "$SYNC"
 git -C "$STATE_REPO" remote set-url origin "$SB/remote.git"
 check "sync recovers once origin is back" "$SYNC"
+
+echo "timeout fallback (stock macOS has neither timeout nor gtimeout)"
+TMOT="$SB/tmo-test.sh"
+printf '#!/bin/bash\n. "%s/bin/lib.sh"\n"$@"\n' "$SB/work/hq" > "$TMOT"; chmod +x "$TMOT"
+check "_tmo_bash: a hung command with a grandchild is killed in time (124, no job-control noise)" bash -c 't0=$(date +%s); out="$("$1" _tmo_bash 1 sh -c "sleep 30 & sleep 30" 2>&1)"; rc=$?; [ "$rc" = 124 ] && [ -z "$out" ] && [ $(( $(date +%s) - t0 )) -le 5 ]' _ "$TMOT"
+check "_tmo_bash: output and exit status pass through" bash -c 'out="$("$1" _tmo_bash 5 sh -c "echo hi; echo err >&2; exit 3" 2>&1)"; rc=$?; [ "$rc" = 3 ] && printf "%s" "$out" | grep -q hi && printf "%s" "$out" | grep -q err' _ "$TMOT"
+check "tmo: falls back to _tmo_bash when there is no timeout/gtimeout" bash -c 'mkdir -p "$2/bare"; for t in bash sh sleep date mktemp rm kill echo; do p="$(command -v $t)"; [ -x "$p" ] && ln -sf "$p" "$2/bare/$t"; done; PATH="$2/bare" "$BASH" -c ". \"$3/bin/lib.sh\"; command -v timeout gtimeout >/dev/null && exit 9; tmo 1 sleep 30; [ \$? = 124 ]"' _ x "$SB" "$SB/work/hq"
 
 finish
