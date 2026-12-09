@@ -69,7 +69,7 @@ sanitize_name() { printf '%s' "$1" | LC_ALL=C tr -d '[:cntrl:]' | LC_ALL=C tr -d
 need_issue() { valid_issue "$1" || { echo "hq: invalid issue id '$1' (letters, digits, . _ - only; max 64)" >&2; exit 2; }; }
 need_repo() { valid_repo "$1" || { echo "hq: invalid repo name '$1' (letters, digits, . _ - only, not starting with . or -)" >&2; exit 2; }; }
 # Branch names end up in git commands and the brief: a conservative character set, then git's own rules.
-valid_branch() { case "$1" in ""|-*|.*|/*|*/|*..*|*//*|*/.*|*.lock|*[!A-Za-z0-9._/-]*) return 1;; esac; [ "${#1}" -le 100 ] && git check-ref-format --branch "$1" >/dev/null 2>&1; }
+valid_branch() { case "$1" in ""|-*|.*|/*|*/|*..*|*//*|*/.*|*.lock|*[!A-Za-z0-9._/-]*) return 1;; esac; [ "${#1}" -le 100 ] && git check-ref-format "refs/heads/$1" >/dev/null 2>&1; }
 need_branch() { valid_branch "$1" || { echo "hq: invalid branch name '$1' (letters, digits, . _ - / only; a valid git ref; max 100)" >&2; exit 2; }; }
 # The branch a worktree worker for <issue> gets: HQ_BRANCH_TEMPLATE with {{ISSUE}} and {{issue_lower}} filled in.
 branch_for() { # <issue>

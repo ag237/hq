@@ -25,10 +25,10 @@ if is_remote "$repo"; then
 fi
 
 # Remote branch + look-alike branches. Never fatal: a flaky network must not stop a reap.
-remote_cleanup() { # <repo_dir> <actual-worktree-branch-or-empty>
-  local rd=$1 actual=$2 merged base line id_re extra=""
+remote_cleanup() { # <repo_dir> <actual-worktree-branch-or-empty> <fetched: 1 if the fetch at the top worked>
+  local rd=$1 actual=$2 fetched=$3 merged base line id_re extra="" gargs
   if git -C "$rd" remote get-url origin >/dev/null 2>&1; then
-    if tmo 30 git -C "$rd" fetch -q --prune origin 2>/dev/null; then
+    if [ "$fetched" = 1 ]; then
       if git -C "$rd" show-ref -q --verify "refs/remotes/origin/$branch"; then
         merged=0
         for base in refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do   # origin/HEAD is not set in every clone
@@ -53,15 +53,16 @@ remote_cleanup() { # <repo_dir> <actual-worktree-branch-or-empty>
   fi
   # other branches (local and origin/*) that name this issue: boundary-matched so ABC-1 does not hit abc-12-x, case-insensitive
   id_re="$(printf '%s' "$issue" | sed 's/[.]/\\./g')"
+  gargs=(-e "$branch" -e "origin/$branch"); [ -z "$extra" ] || gargs+=(-e "$extra")
   { git -C "$rd" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null \
-      | grep -iE "(^|[^A-Za-z0-9])${id_re}([^A-Za-z0-9]|$)" | grep -vxF -e "$branch" -e "origin/$branch" -e "$extra" || true; } | while IFS= read -r line; do
+      | grep -iE "(^|[^A-Za-z0-9])${id_re}([^A-Za-z0-9]|$)" | grep -vxF "${gargs[@]}" || true; } | while IFS= read -r line; do
     case "$line" in origin/*) echo "warning: other remote branch '$line' mentions $issue; delete if unneeded: git -C $rd push origin --delete ${line#origin/}" >&2;;
       *) echo "warning: other local branch '$line' mentions $issue; delete if unneeded: git -C $rd branch -D $line" >&2;; esac
   done
 }
 
 if [ "$repo" != "-" ]; then
-  repo_dir="$HOME_DIR/$repo" actual=""
+  repo_dir="$HOME_DIR/$repo" actual="" fetched=0
   if [ -d "$wt" ]; then
     actual="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null || true)"   # read before the worktree is removed
     if [ "$force" = 0 ]; then
@@ -71,12 +72,15 @@ if [ "$repo" != "-" ]; then
     "$HQ_DIR/bin/trust-path" --remove "$wt" || true
   fi
   if git -C "$repo_dir" rev-parse --git-dir >/dev/null 2>&1; then
+    # Fetch first: `git branch -d` compares with the branch's upstream (origin/<base>), which is stale until the merge has been fetched.
+    fetched=0
+    if git -C "$repo_dir" remote get-url origin >/dev/null 2>&1 && tmo 30 git -C "$repo_dir" fetch -q --prune origin 2>/dev/null; then fetched=1; fi
     if git -C "$repo_dir" show-ref -q --verify "refs/heads/$branch"; then
       if [ "$force" = 0 ]; then
         git -C "$repo_dir" branch -d "$branch" || { echo "branch $branch not merged locally; re-run with --force if the PR was squash-merged" >&2; exit 1; }
       else git -C "$repo_dir" branch -D "$branch" || true; fi
     fi
-    remote_cleanup "$repo_dir" "$actual"
+    remote_cleanup "$repo_dir" "$actual" "$fetched"
   fi
 fi
 tm kill-window -t "$SESSION:$issue" 2>/dev/null || true
