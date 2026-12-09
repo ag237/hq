@@ -130,10 +130,20 @@ USAGE
   valid_issue "$team" || { echo "hq init: invalid --team '$team' (letters, digits, . _ - only)" >&2; exit 2; }
   local dflt_user dflt_issue probe="$HQ_CONF/profiles/$name"
   [ -z "$staterepo" ] || probe="$staterepo/profiles/$name"
-  dflt_user="$(git config user.name 2>/dev/null | awk '{print $1}')"; [ -n "$dflt_user" ] || dflt_user="${USER:-CHANGEME}"
+  # The default comes from the environment (git user.name, $USER), so clean it up instead of failing on e.g. O'Brien.
+  dflt_user="$(sanitize_name "$(git config user.name 2>/dev/null | awk '{print $1}')")"
+  [ -n "$dflt_user" ] || dflt_user="$(sanitize_name "${USER:-}")"
+  [ -n "$dflt_user" ] || dflt_user="the user"
   dflt_issue="$team-123"
   if { [ "$prompt" = 1 ] || [ -t 0 ]; } && { [ "$force" = 1 ] || [ ! -d "$probe" ]; }; then
-    [ -n "$username" ] || username="$(ask_default "What should the PM call you?" "$dflt_user")"
+    if [ -z "$username" ]; then   # an invalid typed answer is asked again (3 tries) instead of aborting init
+      local tries=0
+      while [ "$tries" -lt 3 ]; do
+        username="$(ask_default "What should the PM call you?" "$dflt_user")"
+        valid_name "$username" && break
+        echo "  not accepted (no quotes, \$, backticks, |, &, ;, brackets or control characters; max 40)" >&2; username=""; tries=$((tries+1))
+      done
+    fi
     [ -n "$issue_example" ] || issue_example="$(ask_default "An example issue id (used in the PM's prompts)" "$dflt_issue")"
   fi
   [ -n "$username" ] || username=$dflt_user
