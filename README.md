@@ -111,6 +111,7 @@ passphrase prompt (loaded in `ssh-agent`).
 ## macOS (zsh)
 Your login shell doesn't matter: every script starts with `#!/usr/bin/env bash`, so zsh just launches them.
 - `brew install tmux git python3` (macOS already has `uuidgen`). `hq doctor` shows what's missing.
+- Network timeouts (the push check in `hq doctor`/`hq init`, `bin/sync`) use `timeout` or `gtimeout` if present and a built-in bash fallback otherwise, so `brew install coreutils` is optional.
 - The scripts avoid bash 4 features and GNU-only tools; CI runs the full test suite on macOS with its stock bash 3.2.
 - Add `~/.local/bin` to your PATH for plain `hq`: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh`.
 - Clone into a dedicated directory such as `~/work/hq`, not into `~`.

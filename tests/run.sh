@@ -265,4 +265,11 @@ check "sync exits 2 and names the cause when origin cannot be used" bash -c 'out
 git -C "$STATE_REPO" remote set-url origin "$SB/remote.git"
 check "sync recovers once origin is back" "$SYNC"
 
+echo "timeout fallback (stock macOS has neither timeout nor gtimeout)"
+TMOT="$SB/tmo-test.sh"
+printf '#!/bin/bash\n. "%s/bin/lib.sh"\n"$@"\n' "$SB/work/hq" > "$TMOT"; chmod +x "$TMOT"
+check "_tmo_bash: a hung command with a grandchild is killed in time (124, no job-control noise)" bash -c 't0=$(date +%s); out="$("$1" _tmo_bash 1 sh -c "sleep 30 & sleep 30" 2>&1)"; rc=$?; [ "$rc" = 124 ] && [ -z "$out" ] && [ $(( $(date +%s) - t0 )) -le 5 ]' _ "$TMOT"
+check "_tmo_bash: output and exit status pass through" bash -c 'out="$("$1" _tmo_bash 5 sh -c "echo hi; echo err >&2; exit 3" 2>&1)"; rc=$?; [ "$rc" = 3 ] && printf "%s" "$out" | grep -q hi && printf "%s" "$out" | grep -q err' _ "$TMOT"
+check "tmo: falls back to _tmo_bash when there is no timeout/gtimeout" bash -c 'mkdir -p "$2/bare"; for t in bash sh sleep date mktemp rm kill echo; do p="$(command -v $t)"; [ -x "$p" ] && ln -sf "$p" "$2/bare/$t"; done; PATH="$2/bare" "$BASH" -c ". \"$3/bin/lib.sh\"; command -v timeout gtimeout >/dev/null && exit 9; tmo 1 sleep 30; [ \$? = 124 ]"' _ x "$SB" "$SB/work/hq"
+
 finish

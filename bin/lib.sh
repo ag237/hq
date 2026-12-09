@@ -96,11 +96,30 @@ q() { printf '%q' "$1"; }          # shell-quote a value that is embedded in a t
 # ---- portability helpers (no GNU-only tools) ----
 now() { date +%Y-%m-%dT%H:%M:%S%z; }
 new_uuid() { { uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())'; } | tr 'A-Z' 'a-z'; }
-tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, or no timeout)
+# Pure-bash timeout for hosts with neither GNU `timeout` nor Homebrew `gtimeout` (stock macOS). The command runs in its own
+# process group so a timeout also kills its children (git -> ssh), which would otherwise keep a caller's $( ) capture open.
+# Returns 124 on timeout (like GNU), else the command's own exit status. No job-control "Terminated" text reaches the output.
+_tmo_bash() { # <seconds> cmd...
+  local s=$1 pid wpid flag rc=0; shift
+  flag="$(mktemp "${TMPDIR:-/tmp}/hq-tmo.XXXXXX")" || { "$@"; return; }
+  set -m
+  "$@" &
+  pid=$!
+  ( sleep "$s"; echo 1 > "$flag"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) >/dev/null 2>&1 &
+  wpid=$!
+  set +m
+  wait "$pid" 2>/dev/null || rc=$?
+  [ ! -s "$flag" ] || rc=124
+  kill -TERM -- "-$wpid" 2>/dev/null || kill "$wpid" 2>/dev/null || true   # stop the watcher (and its sleep) if it is still waiting
+  wait "$wpid" 2>/dev/null || true
+  rm -f "$flag"
+  return "$rc"
+}
+tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, else the pure-bash fallback)
   local s=$1; shift
   if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$s" "$@"
-  else "$@"; fi
+  else _tmo_bash "$s" "$@"; fi
 }
 
 # Can git reach and authenticate to the state repo's origin with nobody at the keyboard (no password, no ssh passphrase)?
@@ -109,7 +128,7 @@ tmo() { # tmo <seconds> cmd...   (GNU timeout, Homebrew gtimeout, or no timeout)
 sync_check() { # <repo>
   local repo=$1 out rc=0
   git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "sync check: $repo has no origin remote" >&2; return 1; }
-  out="$( ( export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes"
+  out="$( ( export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=15"
             export GIT_AUTHOR_NAME=hq GIT_AUTHOR_EMAIL=hq@localhost GIT_COMMITTER_NAME=hq GIT_COMMITTER_EMAIL=hq@localhost
             cd "$repo" || exit 1
             tmo 30 git ls-remote --heads origin >/dev/null || exit 1
