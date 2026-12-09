@@ -272,7 +272,7 @@ PY
     fi
     if has_window "$2"; then echo "$2 already live in tmux $SESSION:$2"; board_set "$2" active; exit 0; fi
     if [ "$repo" != "-" ] && [ ! -d "$cwd" ]; then
-      make_worktree "$HOME_DIR/$repo" "$cwd" "$(printf '%s' "$2" | tr 'A-Z' 'a-z')"
+      make_worktree "$HOME_DIR/$repo" "$cwd" "$(board_branch "$2")"
       echo "hq: recreated worktree $cwd"
     fi
     start_worker "$2" "$repo" "$cwd" "$uuid"; board_set "$2" active

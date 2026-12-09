@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# spawn-worker [--plan] [--model <m>] [--read-only] <repo> <ISSUE> "<brief>"     worktree worker (code/IaC changes -> PR)
+# spawn-worker [--plan] [--model <m>] [--read-only] [--branch <name>] <repo> <ISSUE> "<brief>"     worktree worker (code/IaC changes -> PR)
+#   branch name: --branch, else HQ_BRANCH_TEMPLATE from the profile, else the lowercased issue id; recorded on the board
 # spawn-worker [--read-only] --ops <ISSUE> "<brief>"      ops worker: runs in ~/home, no worktree/branch
 # spawn-worker --remote <name> <ISSUE> "<brief>"          remote worker: board row only, no tmux window; start it with remote-task
 set -euo pipefail
 _s="${BASH_SOURCE[0]}"; while [ -L "$_s" ]; do _d="$(cd "$(dirname "$_s")" && pwd)"; _s="$(readlink "$_s")"; case "$_s" in /*) ;; *) _s="$_d/$_s";; esac; done
 HQ_DIR="$(cd "$(dirname "$_s")/.." && pwd)"; . "$HQ_DIR/bin/lib.sh"; need_profile
-READ_ONLY=0 OPS=0 PLAN=0 MODEL="" REMOTE="" args=()
+READ_ONLY=0 OPS=0 PLAN=0 MODEL="" REMOTE="" BRANCH="" args=()
 while [ $# -gt 0 ]; do case "$1" in
   --read-only) READ_ONLY=1;; --ops) OPS=1;; --plan) PLAN=1;;
   --remote) [ $# -ge 2 ] || { echo "--remote needs a name" >&2; exit 2; }; REMOTE=$2; shift;;
+  --branch) [ $# -ge 2 ] || { echo "--branch needs a name" >&2; exit 2; }; BRANCH=$2; shift;;
   --model) [ $# -ge 2 ] || { echo "--model needs a value" >&2; exit 2; }; MODEL=$2; shift;;
   *) args+=("$1");; esac; shift; done
 set -- ${args[@]+"${args[@]}"}
 if [ -n "$REMOTE" ]; then
-  [ "$OPS" = 0 ] && [ "$PLAN" = 0 ] && [ "$READ_ONLY" = 0 ] && [ -z "$MODEL" ] || { echo "spawn-worker: --remote cannot be combined with --ops, --plan, --read-only or --model" >&2; exit 2; }
+  [ "$OPS" = 0 ] && [ "$PLAN" = 0 ] && [ "$READ_ONLY" = 0 ] && [ -z "$MODEL" ] && [ -z "$BRANCH" ] || { echo "spawn-worker: --remote cannot be combined with --ops, --plan, --read-only, --model or --branch" >&2; exit 2; }
   [ $# -eq 2 ] || { echo "usage: spawn-worker --remote <name> <ISSUE> \"<brief>\"" >&2; exit 2; }
   need_remote "$REMOTE"; issue=$1 brief=$2; need_issue "$issue"
   if [ -n "$(board_row "$issue")" ]; then echo "$issue is already on the board (use: hq revive $issue)" >&2; exit 1; fi
@@ -31,7 +33,7 @@ else
   repo=$1 issue=$2 brief=$3
 fi
 need_issue "$issue"; need_repo "$repo"
-branch="$(printf '%s' "$issue" | tr 'A-Z' 'a-z')"
+branch="${BRANCH:-$(branch_for "$issue")}"; need_branch "$branch"
 if [ -n "$(board_row "$issue")" ]; then echo "$issue is already on the board (use: hq revive $issue)" >&2; exit 1; fi
 
 if [ "$repo" = "-" ]; then
@@ -62,13 +64,17 @@ fi
 
 { render < "$HQ_DIR/worker-brief.md"
   [ -f "$PROFILE_DIR/worker-extra.md" ] && { printf '\n'; render < "$PROFILE_DIR/worker-extra.md"; }
+  if [ "$repo" != "-" ] && [ -f "$PROFILE_DIR/repos/$repo.md" ]; then   # per-repo rules: worktree workers only, and they win over the layers above
+    printf '\n## Repo rules: %s\n\nThese rules are specific to this repo and win over the general rules above wherever they conflict.\n\n' "$repo"; render < "$PROFILE_DIR/repos/$repo.md"
+  fi
   printf '\n---\n\n# Assignment\n\nIssue: %s\n\n%s\n\n%s\n' "$issue" "$mode_text" "$brief"
 } > "$BRIEFS/$issue.md"
 
 [ "$PLAN" = 1 ] && [ -z "$MODEL" ] && MODEL=opusplan   # opus while planning, sonnet once executing
 [ -n "$MODEL" ] && printf '%s\n' "$MODEL" > "$MODELS/$issue"
 uuid="$(new_uuid)"
-printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$issue" "$repo" "$cwd" "$uuid" active "$(now)" >> "$BOARD"
+if [ "$repo" = "-" ]; then printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$issue" "$repo" "$cwd" "$uuid" active "$(now)" >> "$BOARD"
+else printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$issue" "$repo" "$cwd" "$uuid" active "$(now)" "$branch" >> "$BOARD"; fi   # worktree rows record the branch (7th column) so reap-worker removes the right one
 pflag=""; [ "$PLAN" = 1 ] && pflag=" --permission-mode plan"   # first start only: on resume it would re-enter plan mode after approval
 cmd="claude$(worker_model_flag "$issue")$pflag --session-id $uuid -n $(q "$issue") $(q "Read $BRIEFS/$issue.md and follow it.")"
 if tm has-session -t "$SESSION" 2>/dev/null; then tm new-window -d -t "$SESSION:" -n "$issue" -c "$cwd" "$cmd"
