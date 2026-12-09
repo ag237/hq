@@ -232,7 +232,8 @@ case "${1:-up}" in
   config) gen_config; echo "generated $HOME_DIR/.claude (profile: $PROFILE from $PROFILE_DIR, state: $STATE)" ;;
   up) up; if [ -t 1 ] && [ -z "${TMUX:-}" ] && [ -z "${HQ_SOCKET:-}" ]; then exec tmux attach -t "$SESSION"; fi ;;
   status)
-    echo "== board =="; [ -s "$BOARD" ] && column -t -s$'\t' "$BOARD" || echo "(empty)"
+    echo "== board =="
+    if [ -s "$BOARD" ]; then if command -v column >/dev/null 2>&1; then column -t -s$'\t' "$BOARD"; else cat "$BOARD"; fi; else echo "(empty)"; fi   # column is not installed on every host
     echo; echo "== tmux =="; tm list-windows -t "$SESSION" 2>/dev/null || echo "(no session)"
     if [ -s "$BOARD" ] && awk -F'\t' '$2 ~ /^@/{f=1} END{exit !f}' "$BOARD"; then
       echo; echo "== remote (no tmux window; live state: remote-status <ISSUE>) =="
