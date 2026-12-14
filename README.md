@@ -75,6 +75,8 @@ To restart the PM after changing its instructions: detach (`ctrl+b d`, or your t
 - `reap-worker ISSUE [--force] [--delete-remote]` finishes a worker: removes the worktree and its branch, closes the window, marks the row `done`. See "Worker instructions" for what it does with remote branches.
 - Background subagents are used only for quick read-only lookups; they die with the PM.
 
+**Where a worktree starts.** A new branch starts from the remote's default branch as just fetched, never from what the local checkout has. hq asks `origin` which branch that is; if it gets no answer it takes `origin/HEAD`, `origin/main` or `origin/master` from the clone. `spawn-worker` and `hq revive` print the base and commit. A branch that already exists is checked out as it is (with a note if it is behind). If the fetch fails the worktree is still created, with a warning that the base may be old; a repo without an `origin` starts from its local `HEAD`, with a note. git cannot prompt during this, and each network step is limited to `HQ_GIT_TIMEOUT` seconds (default 60).
+
 ## Worker instructions and branch names
 **Layers.** `spawn-worker` writes the worker's brief (`{{STATE}}/briefs/<ISSUE>.md`, which the worker is told to read) by stacking these layers, in this order. Layers 1 to 3 are rendered with the same `{{VAR}}` placeholders (`{{TEAM}}`, `{{USER_NAME}}`, `{{HOME_DIR}}`, `{{MEMORY_DIR}}`, `{{STATE}}`, `{{HQ_DIR}}`, `{{HQ_BIN}}`, `{{ISSUE_EXAMPLE}}`, `{{PROFILE}}`):
 
@@ -89,7 +91,7 @@ To restart the PM after changing its instructions: detach (`ctrl+b d`, or your t
 **Branch names.** A worktree worker's branch is, in order of precedence: `spawn-worker --branch NAME`, then `HQ_BRANCH_TEMPLATE` in the profile's `profile.env`, then the lowercased issue id. The template may use `{{ISSUE}}` (as given) and `{{issue_lower}}`, for example `HQ_BRANCH_TEMPLATE='jdoe/{{issue_lower}}'`. Use `--branch` when the tracker supplies a name per issue (Linear shows one on each issue). The result must be a valid git branch name (letters, digits, `. _ - /`). The branch is stated in the worker's brief and **recorded as an optional 7th column of `board.tsv`**; rows without it (older rows, `--ops`, adopted and remote rows) use the lowercased issue id. Do not ask a worker to create a differently named branch: it ends up with two, and one is left behind.
 
 **What `reap-worker` cleans up.** It removes the worktree and the recorded branch. If the repo has an `origin`, it also fetches and:
-- deletes `origin/<branch>` when git can prove it merged (its tip is an ancestor of `origin/HEAD`, or of `origin/main` / `origin/master`), or when you pass `--delete-remote`;
+- deletes `origin/<branch>` when git can prove it merged (its tip is an ancestor of the remote's default branch, found as described under "Where a worktree starts"), or when you pass `--delete-remote`;
 - otherwise leaves it and prints the command (a squash or rebase merge cannot be proven, so check that the PR is merged and re-run `reap-worker ISSUE --delete-remote`: it is safe to re-run on a `done` row);
 - warns, and never deletes, about other local or `origin/*` branches whose name mentions the issue id (matched on word boundaries, so `ABC-1` does not match `abc-12`), and about a worktree that was on a different branch than the one recorded.
 A fetch or push failure only warns. A repo without an `origin` gets none of the remote steps.
@@ -111,7 +113,7 @@ the PR flow, extra worker rules, and the extra permissions the PM gets (such as 
 - Without `--state-repo`, the profile goes to `~/.config/hq/profiles/` and state to `~/.local/state/hq`, with sync off: nothing is backed up and nothing leaves the machine.
 - Use one state repo per environment (for example personal and work), each with its own private origin. Only put work data in a repo your employer allows.
 
-Local config is `~/.config/hq/env`: `HQ_PROFILE`, `HQ_WORKDIR`, `HQ_PROFILES_DIR`, `HQ_STATE_DIR`, `HQ_SYNC=on|off`. Profiles are looked up in
+Local config is `~/.config/hq/env`: `HQ_PROFILE`, `HQ_WORKDIR`, `HQ_PROFILES_DIR`, `HQ_STATE_DIR`, `HQ_SYNC=on|off`, `HQ_GIT_TIMEOUT` (see "Where a worktree starts"). Profiles are looked up in
 `HQ_PROFILES_DIR`, then `~/.config/hq/profiles/`, then this repo's `profiles/`.
 
 ## After a reboot
@@ -131,7 +133,7 @@ passphrase prompt (loaded in `ssh-agent`).
 ## macOS (zsh)
 Your login shell doesn't matter: every script starts with `#!/usr/bin/env bash`, so zsh just launches them.
 - `brew install tmux git python3` (macOS already has `uuidgen`). `hq doctor` shows what's missing.
-- Network timeouts (the push check in `hq doctor`/`hq init`, `bin/sync`) use `timeout` or `gtimeout` if present and a built-in bash fallback otherwise, so `brew install coreutils` is optional.
+- Network timeouts (the push check in `hq doctor`/`hq init`, `bin/sync`, the worktree fetch) use `timeout` or `gtimeout` if present and a built-in bash fallback otherwise, so `brew install coreutils` is optional.
 - The scripts avoid bash 4 features and GNU-only tools; CI runs the full test suite on macOS with its stock bash 3.2.
 - Add `~/.local/bin` to your PATH for plain `hq`: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh`.
 - Clone into a dedicated directory such as `~/work/hq`, not into `~`.

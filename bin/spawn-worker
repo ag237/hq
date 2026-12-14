@@ -39,12 +39,13 @@ if [ -n "$(board_row "$issue")" ]; then echo "$issue is already on the board (us
 if [ "$repo" = "-" ]; then
   cwd="$HOME_DIR"
   mode_text="## MODE: ops (no worktree)
-You run in $HOME_DIR with no worktree or branch. Do the work on the live systems the assignment describes. If you end up needing to change a repo, create your own worktree first: \`git -C $HOME_DIR/<repo> worktree add $WT_ROOT/<repo>/$issue -b $branch\` and work only there; never edit a repo's main checkout. Record every live change you make in your tracker comment."
+You run in $HOME_DIR with no worktree or branch. Do the work on the live systems the assignment describes. If you end up needing to change a repo, create your own worktree first, starting from the remote's default branch and not from whatever the checkout has: run \`git -C $HOME_DIR/<repo> fetch origin\`, read the default branch from the \`ref:\` line of \`git -C $HOME_DIR/<repo> ls-remote --symref origin HEAD\`, then \`git -C $HOME_DIR/<repo> worktree add $WT_ROOT/<repo>/$issue -b $branch origin/<default>\`. If the fetch fails, say in your tracker comment that the base may be old (a repo with no remote: leave the base off). Work only there; never edit a repo's main checkout. Record every live change you make in your tracker comment."
 else
   repo_dir="$HOME_DIR/$repo"
   [ -d "$repo_dir/.git" ] || { echo "no such repo: $repo_dir" >&2; exit 1; }
   cwd="$WT_ROOT/$repo/$issue"
-  [ -d "$cwd" ] || make_worktree "$repo_dir" "$cwd" "$branch"
+  if [ -d "$cwd" ]; then echo "hq: worktree $cwd already exists, used as is (HEAD $(git -C "$cwd" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+  else make_worktree "$repo_dir" "$cwd" "$branch"; fi
   "$HQ_DIR/bin/trust-path" "$cwd" "$repo_dir"
   mode_text="## MODE: worktree
 Work ONLY in $cwd (branch $branch). Never touch the main checkout of any repo. Commit to the branch, push, and open a PR. $USER_NAME merges."
