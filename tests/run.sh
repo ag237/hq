@@ -159,6 +159,86 @@ check "BR-7 spawned, a commit pushed" bash -c '"$1" demo2 BR-7 x >/dev/null && c
 check "the PR is merged on the remote (--no-ff) by someone else" bash -c 'git clone -q "$1" "$2/demo2b" && cd "$2/demo2b" && git merge -q --no-ff -m "merge br-7" origin/br-7 && git push -q origin HEAD:main' _ "$ORIG" "$SB"
 check "plain reap (no --force) of a merged PR succeeds and removes the branch locally and on the remote" bash -c '"$1" BR-7 >/dev/null 2>&1 && ! git -C "$2" show-ref -q --verify refs/heads/br-7 && ! git --git-dir="$3" show-ref -q --verify refs/heads/br-7' _ "$R" "$D2" "$ORIG"
 
+echo "worktree base: the remote's default branch as just fetched, not what the local checkout happens to have"
+mkrepo() { # <name> [default-branch]: bare $SB/<name>.git, the clone spawn-worker uses ($SB/work/<name>), and $SB/<name>-up to push from
+  git init -q --bare "$SB/$1.git"; git --git-dir="$SB/$1.git" symbolic-ref HEAD "refs/heads/${2:-main}"
+  git clone -q "$SB/$1.git" "$SB/$1-up" 2>/dev/null
+  (cd "$SB/$1-up" && git symbolic-ref HEAD "refs/heads/${2:-main}" && git commit -q --allow-empty -m init && git push -q origin "HEAD:${2:-main}")
+  git clone -q "$SB/$1.git" "$SB/work/$1" 2>/dev/null; no_follow "$1"
+}
+# git 2.48+ recreates a missing origin/HEAD on fetch; keep the clones as this issue found them (older git ignores the key)
+no_follow() { git -C "$SB/work/$1" config remote.origin.followRemoteHEAD never; }
+advance() { (cd "$SB/$1-up" && git commit -q --allow-empty -m more && git push -q origin "HEAD:${2:-main}"); }   # <name> [branch]
+rename_default() { # <name> <old> <new>: on the server, as a hosting UI does it
+  git --git-dir="$SB/$1.git" branch -m "$2" "$3"; git --git-dir="$SB/$1.git" symbolic-ref HEAD "refs/heads/$3"
+  (cd "$SB/$1-up" && git fetch -q origin && git checkout -q -B "$3" "origin/$3")
+}
+tip() { git --git-dir="$SB/$1.git" rev-parse "refs/heads/${2:-main}"; }
+short() { git -C "$SB/work/$1" rev-parse --short "$2"; }
+at() { git -C "$SB/work/hq/worktrees/$1/$2" rev-parse HEAD 2>/dev/null || echo "no worktree"; }
+spawned() { OUT="$("$S" "$1" "$2" x 2>&1)"; RC=$?; }   # <repo> <ISSUE>
+said() { printf '%s' "$OUT" | grep -qF -- "$1"; }
+
+mkrepo base1; git -C "$SB/work/base1" remote set-head origin -d; advance base1; advance base1
+spawned base1 BASE-1
+check "no origin/HEAD, stale checkout: starts from the remote's main" test "$(at base1 BASE-1)" = "$(tip base1)"
+check "  ...and spawn prints the base ref and commit" said "origin/main @ $(short base1 "$(tip base1)")"
+check "  ...the new branch tracks it (reap-worker's branch -d relies on that)" test "$(git -C "$SB/work/base1" rev-parse --abbrev-ref 'base-1@{upstream}' 2>/dev/null)" = origin/main
+check "  ...without setting origin/HEAD behind the user's back" bash -c '! git -C "$1" symbolic-ref -q refs/remotes/origin/HEAD' _ "$SB/work/base1"
+awk -F'\t' '$1!="BASE-1"' "$BRD" > "$BRD.tmp" && mv "$BRD.tmp" "$BRD"; spawned base1 BASE-1   # worktree left over, no board row
+check "an existing worktree directory is used as is, and said so" said "already exists"
+
+mkrepo base2; git -C "$SB/work/base2" remote set-head origin -d
+(cd "$SB/work/base2" && git checkout -q -b feature && git commit -q --allow-empty -m feature); advance base2
+spawned base2 BASE-2
+check "checkout on another branch: starts from the remote's main" test "$(at base2 BASE-2)" = "$(tip base2)"
+check "  ...and the checkout is left on its branch" test "$(git -C "$SB/work/base2" symbolic-ref --short HEAD)" = feature
+
+mkrepo base3 trunk; git -C "$SB/work/base3" remote set-head origin -d; advance base3 trunk
+spawned base3 BASE-3
+check "default branch not called main, no origin/HEAD: found by asking the remote" test "$(at base3 BASE-3)" = "$(tip base3 trunk)"
+git -C "$SB/work/hq/worktrees/base3/BASE-3" push -q origin base-3 2>/dev/null
+OUT="$("$R" BASE-3 2>&1)"
+check "reap finds that default branch too and removes the merged remote branch" bash -c '! git --git-dir="$1" show-ref -q --verify refs/heads/base-3' _ "$SB/base3.git"
+
+mkrepo base4; rename_default base4 main stable; advance base4 stable
+spawned base4 BASE-4
+check "renamed default branch, out-of-date origin/HEAD: starts from the new one" test "$(at base4 BASE-4)" = "$(tip base4 stable)"
+
+mkrepo base5; rm -rf "$SB/work/base5"; git clone -q --single-branch "file://$SB/base5.git" "$SB/work/base5"; no_follow base5
+rename_default base5 main stable; advance base5 stable
+spawned base5 BASE-5
+check "single-branch clone after a rename: still starts from the new default" test "$(at base5 BASE-5)" = "$(tip base5 stable)"
+check "  ...with no warning about the fetch" bash -c '! printf "%s" "$1" | grep -q WARNING' _ "$OUT"
+
+mkrepo base6; advance base6; OLD="$(git -C "$SB/work/base6" rev-parse origin/main)"
+git -C "$SB/work/base6" remote set-url origin "$SB/no-such.git"
+spawned base6 BASE-6
+check "failed fetch: the worktree is still created, from what the clone has" test "$RC $(at base6 BASE-6)" = "0 $OLD"
+check "  ...with a warning that the base may be old, and which commit" bash -c 'printf "%s" "$1" | grep -q "WARNING.*could not fetch.*origin/main @ $2 may be old"' _ "$OUT" "$(short base6 "$OLD")"
+
+mkrepo base7; git -C "$SB/work/base7" remote set-url origin "ssh://git@example.org/x.git"
+printf '#!/bin/sh\nprintf "%%s prompt=%%s askpass=[%%s]\\n" "$*" "${GIT_TERMINAL_PROMPT-unset}" "${GIT_ASKPASS-unset}" >> "%s"\nexec sleep 40\n' "$SB/hang.log" > "$SB/stubs/hangssh"; chmod +x "$SB/stubs/hangssh"
+git -C "$SB/work/base7" config core.sshCommand "$SB/stubs/hangssh -i /some/key"
+T0=$(date +%s); OUT="$(env -u GIT_TERMINAL_PROMPT -u GIT_SSH_COMMAND -u GIT_SSH GIT_ASKPASS=/bin/false HQ_GIT_TIMEOUT=2 "$S" base7 BASE-7 x 2>&1)"; RC=$?; T1=$(date +%s)
+check "dead network: spawn gives up after the time limit and still creates the worktree" bash -c '[ "$1" = 0 ] && [ "$2" -lt 20 ] && [ -d "$3" ]' _ "$RC" "$((T1 - T0))" "$SB/work/hq/worktrees/base7/BASE-7"
+check "  ...saying it timed out" said "timed out"
+check "  ...git could not prompt: no terminal prompt, no askpass, ssh in batch mode with the repo's own ssh command" grep -q -- '^-i /some/key .*BatchMode=yes.* prompt=0 askpass=\[\]$' "$SB/hang.log"
+
+git init -q "$SB/work/base8"; (cd "$SB/work/base8" && git commit -q --allow-empty -m init)
+spawned base8 BASE-8
+check "no remote: works from local HEAD" test "$(at base8 BASE-8)" = "$(git -C "$SB/work/base8" rev-parse HEAD)"
+check "  ...with a note, not a warning" bash -c 'printf "%s" "$1" | grep -q "no origin remote" && ! printf "%s" "$1" | grep -q WARNING' _ "$OUT"
+
+mkrepo base9; spawned base9 BASE-9
+git -C "$SB/work/hq/worktrees/base9/BASE-9" commit -q --allow-empty -m mine; MINE="$(at base9 BASE-9)"
+"$HQ" park BASE-9 >/dev/null 2>&1; git -C "$SB/work/base9" worktree remove "$SB/work/hq/worktrees/base9/BASE-9"; advance base9
+OUT="$("$HQ" revive BASE-9 2>&1)"
+check "revive: an existing branch is checked out as it is, not moved or reset" test "$(at base9 BASE-9) $(git -C "$SB/work/base9" rev-parse base-9)" = "$MINE $MINE"
+check "  ...with a note that it is behind the remote default branch" said "base-9 is 1 commit(s) behind origin/main"
+
+check "ops brief: its worktree command names an explicit base" bash -c '"$1" --ops BASE-OPS x >/dev/null && grep -q "worktree add .* -b base-ops origin/<default>" "$2" && grep -q "ls-remote --symref origin HEAD" "$2"' _ "$S" "$STATE_REPO/state/$HOST/briefs/BASE-OPS.md"
+
 echo "adopt"
 mkdir -p "$SB/work/moved-to"
 ENC="$(printf '%s' "$SB/work" | sed 's/[^a-zA-Z0-9]/-/g')"; mkdir -p "$HOME/.claude/projects/$ENC"

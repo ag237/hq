@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format follows
 - The six `git -C * ...` allow rules from `claude/settings.json`: Claude Code warns about a `*` ahead of the last word, and a `*`
   mixed with a trailing `:*` never matches. `tests/policy.sh` now rejects both shapes.
 
+### Fixed
+- A new worktree worker could start from an old commit or another branch: without `origin/HEAD`, hq used the local `HEAD`, and a failed fetch was silent. A new branch now starts from the remote's default branch (asked of the remote, so a missing or out-of-date `origin/HEAD` does not matter), and the base and commit are printed. A failed or hung fetch warns and still creates the worktree (no prompts; `HQ_GIT_TIMEOUT`, default 60s). An existing branch is not moved, with a note if it is behind. `reap-worker` finds the default branch the same way, and the `--ops` brief's `git worktree add` now names a base.
+
 ## [0.1.0] - 2026-11-22
 
 First public snapshot.
